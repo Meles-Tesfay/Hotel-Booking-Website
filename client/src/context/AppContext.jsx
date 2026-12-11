@@ -35,29 +35,33 @@ export const AppProvider = ({ children }) => {
         }
     }
 
-    const fetchUser = async () => {
+    const fetchUser = async (retryCount = 0) => {
         try {
-            const { data } = await axios.get('/api/user/', { headers: { Authorization: `Bearer ${await getToken()}` } });
+            const token = await getToken();
+            if (!token) return;
+
+            const { data } = await axios.get('/api/user/', {
+                headers: { Authorization: `Bearer ${token}` }
+            });
             if (data.success) {
-                // FIX CONSUMPTION: Directly use the definitive 'isOwner' boolean returned from the server.
-                // This ensures the state is correct on every page refresh.
                 setIsOwner(data.isOwner);
-                setSearchedCities(data.recentSearchedCities);
-            } else {
-                // Retry Fetching User Details after 5 seconds
+                setSearchedCities(data.recentSearchedCities || []);
+            } else if (retryCount < 2) {
                 setTimeout(() => {
-                    fetchUser()
-                }, 5000)
+                    fetchUser(retryCount + 1);
+                }, 3000);
             }
         } catch (error) {
-            toast.error(error.message)
+            toast.error(error.response?.data?.message || error.message);
         }
     }
 
     useEffect(() => {
         if (user) {
-            // This hook ensures fetchUser runs on initial login and every page refresh
             fetchUser();
+        } else {
+            setIsOwner(false);
+            setSearchedCities([]);
         }
     }, [user])
 
@@ -70,7 +74,7 @@ export const AppProvider = ({ children }) => {
         navigate,
         user,
         getToken,
-        isOwner, // This state now correctly reflects the database
+        isOwner,
         setIsOwner,
         axios,
         showHotelReg,
@@ -78,8 +82,8 @@ export const AppProvider = ({ children }) => {
         searchedCities,
         setSearchedCities,
         rooms,
-        setRooms
-
+        setRooms,
+        fetchRooms
     }
 
     return (

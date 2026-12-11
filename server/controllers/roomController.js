@@ -53,10 +53,11 @@ export const getRooms = async (req, res) => {
 // API to get all rooms for a specific hotel
 export const getOwnerRooms = async (req, res) => {
     try {
-        const hotelData = await Hotel.findOne({ owner: req.auth.userId })
-        const rooms = await Room.find({ hotel: hotelData._id.toString() }).populate(
-            "hotel"
-        )
+        const hotelData = await Hotel.findOne({ owner: req.user._id });
+        if (!hotelData) {
+            return res.json({ success: true, rooms: [] });
+        }
+        const rooms = await Room.find({ hotel: hotelData._id.toString() }).populate("hotel");
         res.json({ success: true, rooms });
     } catch (error) {
         res.json({ success: false, message: error.message });
@@ -67,7 +68,20 @@ export const getOwnerRooms = async (req, res) => {
 export const toggleRoomAvailability = async (req, res) => {
     try {
         const { roomId } = req.body;
+        const hotelData = await Hotel.findOne({ owner: req.user._id });
+        if (!hotelData) {
+            return res.status(403).json({ success: false, message: "No hotel found for this owner" });
+        }
+
         const roomData = await Room.findById(roomId);
+        if (!roomData) {
+            return res.status(404).json({ success: false, message: "Room not found" });
+        }
+
+        if (roomData.hotel.toString() !== hotelData._id.toString()) {
+            return res.status(403).json({ success: false, message: "Not authorized to update this room" });
+        }
+
         roomData.isAvailable = !roomData.isAvailable;
         await roomData.save();
         res.json({ success: true, message: "Room availability Updated" });

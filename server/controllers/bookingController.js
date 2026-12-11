@@ -53,6 +53,10 @@ export const createBooking = async (req, res) => {
         const checkIn = new Date(checkInDate);
         const checkOut = new Date(checkOutDate);
 
+        if (isNaN(checkIn) || isNaN(checkOut) || checkOut <= checkIn) {
+            return res.json({ success: false, message: "Check-out date must be after check-in date" });
+        }
+
         const isAvailable = await checkAvailability({
             checkInDate: checkIn,
             checkOutDate: checkOut,
@@ -65,13 +69,14 @@ export const createBooking = async (req, res) => {
 
         // Room Details
         const roomData = await Room.findById(room).populate("hotel");
-        let totalPrice = roomData.pricePerNight;
+        if (!roomData || !roomData.hotel) {
+            return res.status(404).json({ success: false, message: "Room not found" });
+        }
 
         // Nights Calculation
         const timeDiff = checkOut - checkIn;
         const nights = Math.ceil(timeDiff / (1000 * 60 * 60 * 24));
-
-        totalPrice *= nights;
+        const totalPrice = roomData.pricePerNight * nights;
 
         const booking = await Booking.create({
             user,
@@ -108,7 +113,10 @@ export const createBooking = async (req, res) => {
     `
         };
 
-        await transporter.sendMail(mailOptions);
+        // Send confirmation email without blocking or failing the booking response
+        transporter.sendMail(mailOptions).catch((mailError) => {
+            console.error("Booking confirmation email failed:", mailError.message);
+        });
 
         res.json({ success: true, message: "Booking created successfully" });
 
@@ -163,7 +171,16 @@ export const stripePayment = async (req, res) => {
     try {
         const { bookingId } = req.body;
         const booking = await Booking.findById(bookingId);
+        if (!booking) {
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+        if (booking.user.toString() !== req.user._id.toString()) {
+            return res.status(403).json({ success: false, message: "Not authorized to pay for this booking" });
+        }
         const roomData = await Room.findById(booking.room).populate('hotel');
+        if (!roomData || !roomData.hotel) {
+            return res.status(404).json({ success: false, message: "Room not found" });
+        }
         const totalPrice = booking.totalPrice;
         const { origin } = req.headers;
 
@@ -172,11 +189,11 @@ export const stripePayment = async (req, res) => {
         const line_items = [
             {
                 price_data: {
-                    currency: "usd",
+                    currency: process.env.CURRENCY || "usd",
                     product_data: {
                         name: roomData.hotel.name,
                     },
-                    unit_amount: totalPrice * 100 // Converting dollars/units to cents
+                    unit_amount: Math.round(totalPrice * 100)
                 },
                 quantity: 1,
             }

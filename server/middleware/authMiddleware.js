@@ -1,63 +1,56 @@
-// authMiddleware.js (FINAL FIX: Uses Clerk API for Profile Data)
-
 import User from '../models/user.js';
-// IMPORTANT: This import path must correctly point to your initialized Clerk SDK utility.
-// If you are using 'clerk-sdk-node', this structure is common:
 import { users } from '@clerk/clerk-sdk-node';
 
 export const protect = async (req, res, next) => {
     try {
-        const authData = req.auth();
-        const { userId } = authData;
+        const authData = typeof req.auth === 'function' ? req.auth() : req.auth;
+        const userId = authData?.userId;
 
         if (!userId) {
             return res.status(401).json({ success: false, message: "Not authenticated" });
         }
 
-        // --- STEP 1: FETCH FULL USER OBJECT VIA CLERK API ---
-        // This is the CRITICAL step that replaces relying on the limited token claims.
-        const clerkUser = await users.getUser(userId);
+        // Check MongoDB first to avoid an external Clerk API call on every request
+        let user = await User.findById(userId);
 
-        // --- STEP 2: EXTRACT REAL DATA FROM THE CLERK API RESPONSE ---
+        if (!user) {
+            // User not yet synced via webhook — fetch real profile data from Clerk API
+            const clerkUser = await users.getUser(userId);
 
-        // 1. Email: Find the primary email object and get its address.
-        const primaryEmail = clerkUser.emailAddresses.find(
-            (emailObj) => emailObj.id === clerkUser.primaryEmailAddressId
-        )?.emailAddress;
+            const primaryEmail = clerkUser.emailAddresses?.find(
+                (emailObj) => emailObj.id === clerkUser.primaryEmailAddressId
+            )?.emailAddress || clerkUser.emailAddresses?.[0]?.emailAddress;
 
-        const userEmail = primaryEmail || `user-${userId}@temp.clerk`; // Use ID as last resort fallback
+            if (!primaryEmail) {
+                return res.status(400).json({ success: false, message: "User email not found in Clerk profile" });
+            }
 
-        // 2. Username: Use the username or fall back to first/last name, then the ID.
-        const userUsername = clerkUser.username || clerkUser.firstName || userId;
+            const fullName = [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(" ").trim();
+            const userUsername = clerkUser.username || fullName || primaryEmail.split("@")[0];
+            const userImage = clerkUser.imageUrl || "";
 
-        // 3. Image: Get the profile image URL.
-        const userImage = clerkUser.imageUrl || "default-image-url";
-
-        // --- STEP 3: Mongoose Sync/Upsert with REAL DATA ---
-        const user = await User.findByIdAndUpdate(
-            userId,
-            {
-                $setOnInsert: {
-                    email: userEmail,         // Saved (REAL EMAIL)
-                    username: userUsername,   // Saved (REAL USERNAME)
-                    image: userImage,         // Saved (REAL IMAGE URL)
-                    role: "user",
-                    recentSearchedCities: [],
-                }
-            },
-            { new: true, upsert: true, runValidators: true }
-        );
+            user = await User.findByIdAndUpdate(
+                userId,
+                {
+                    $setOnInsert: {
+                        email: primaryEmail,
+                        username: userUsername,
+                        image: userImage,
+                        role: "user",
+                        recentSearchedCities: [],
+                    }
+                },
+                { new: true, upsert: true, runValidators: true }
+            );
+        }
 
         req.user = user;
         req.auth = authData;
 
         next();
-
     } catch (error) {
-        console.error("Auth Middleware full error:", error); // <-- Add this line
-        // ... then your existing log:
-        console.log("Auth Middleware Error (Clerk API/Mongoose):");
-        // ... return error response ...
+        console.error("Auth Middleware Error:", error.message);
+        return res.status(500).json({ success: false, message: "Authentication failed" });
     }
 };
 
